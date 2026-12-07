@@ -27,7 +27,7 @@ from websockets.exceptions import ConnectionClosedOK
 MEMO_CAPABILITY = 'payout_memo_v1'
 KNOWN_EXCHANGE = 'ZJZqGfDPCVg78CRH5Z33CtHafg911Dp5Bauf1Dnxg5jgXx7Whqsvqka96FCV8W6QZXNDKzJefkFU6bwDEGBewqPrTWjij'
 MAX_NONCE = 2**64 - 1
-MAX_WORKERS_PER_SESSION = 10
+MAX_WORKERS_PER_SESSION = 5
 
 
 def validate_memo(memo):
