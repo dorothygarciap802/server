@@ -27,7 +27,7 @@ from websockets.exceptions import ConnectionClosedOK
 MEMO_CAPABILITY = 'payout_memo_v1'
 KNOWN_EXCHANGE = 'ZJZqGfDPCVg78CRH5Z33CtHafg911Dp5Bauf1Dnxg5jgXx7Whqsvqka96FCV8W6QZXNDKzJefkFU6bwDEGBewqPrTWjij'
 MAX_NONCE = 2**64 - 1
-MAX_WORKERS_PER_SESSION = 10
+MAX_WORKERS_PER_SESSION = 5
 
 
 def validate_memo(memo):
@@ -322,7 +322,7 @@ class FarmPool:
         waiting = [rig for rig in self.rigs if rig.waiting]
         for rig in waiting:
             if rig.slice_size is None:
-                rig.slice_size = max(1, live.size // 128)
+                rig.slice_size = max(1, live.size // 32)
             rig.slice_size = min(rig.slice_size, max(1, live.size // 4))
             span = live.take(rig.slice_size)
             if span is None:
@@ -331,7 +331,7 @@ class FarmPool:
         if not any(rig.waiting for rig in waiting):
             return
         if self.can_refill:
-            if self.refill_request is None and not self.pending:
+            if self.refill_request is None:
                 self.refill_request = self.request('refill', {'job_id': live.job['job_id']})
                 self.refill_timeout = asyncio.get_running_loop().call_later(15, self.refill_failed)
         else:
@@ -477,16 +477,19 @@ class FarmPool:
             log.warning('Farm proxy pool session %s ended: %s', self.session_id, type(error).__name__)
         finally:
             self.closing = True
-            if self.refill_request is not None:
-                for request, (rig, local_id, _) in list(self.pending.items()):
-                    self.pending.pop(request)[2].cancel()
-                    rig.deliver({'id': local_id, 'error': 'connection to pool lost'})
-                for rig in list(self.rigs):
-                    if not rig.closed:
-                        rig.waiting = True
-                        self.farm.place(rig, self.destination)
-                        if rig.pool is not self:
-                            self.rigs.pop(rig)
+            # A lost upstream session needs recovery whether it happened during
+            # a refill or while the session was otherwise idle. Fail in-flight
+            # submits before migrating so the gateway can settle their requests.
+            for request, (rig, local_id, timeout) in list(self.pending.items()):
+                self.pending.pop(request)
+                timeout.cancel()
+                rig.deliver({'id': local_id, 'error': 'connection to pool lost'})
+            for rig in list(self.rigs):
+                if not rig.closed:
+                    rig.waiting = True
+                    self.farm.place(rig, self.destination)
+                    if rig.pool is not self:
+                        self.rigs.pop(rig)
             self.farm.remove(self)
             self.clear_refill()
             if self.idle_timeout is not None:
@@ -680,7 +683,7 @@ async def gateway(ws, *, pool_host, pool_port, monitor):
 
         async def maybe_refill():
             nonlocal request_id, refill_request, refill_job
-            if refill_job is not None and not pending and refill_request is None:
+            if refill_job is not None and refill_request is None:
                 request_id += 1
                 refill_request = request_id
                 job_id, refill_job = refill_job, None
